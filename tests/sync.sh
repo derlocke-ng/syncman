@@ -95,6 +95,50 @@ echo t > "$H/B/x.tmp"; rm "$H/A/x.tmp"; pass
 check "an excluded file is never deleted" test -f "$H/B/x.tmp"
 done_with
 
+# a file that synced before and is excluded from now on stays on both sides
+nothing_trashed() { ! find "$H/.local/share/syncman/trash" -type f 2>/dev/null | grep -q .; }
+setup "DELETES=on"
+echo s > "$H/A/save"; mkdir "$H/A/dir"; echo d > "$H/A/dir/d"; echo k > "$H/A/keep"; pass
+printf 'save\ndir/\n' > "$H/.config/syncman/exclude"; pass; pass
+check "a new global exclusion deletes nothing" test -f "$H/A/save" -a -f "$H/B/save" -a -f "$H/A/dir/d" -a -f "$H/B/dir/d"
+check "a new global exclusion fills no trash" nothing_trashed
+: > "$H/.config/syncman/exclude"; pass; rm "$H/A/save"; pass
+check "included again: its deletion syncs again" test ! -e "$H/B/save"
+done_with
+
+setup "DELETES=on"
+echo s > "$H/A/save"; echo k > "$H/A/keep"; pass
+echo save > "$H/A/.syncman-ignore"; pass; pass
+check "a new .syncman-ignore deletes nothing" test -f "$H/A/save" -a -f "$H/B/save"
+check "a new .syncman-ignore fills no trash" nothing_trashed
+done_with
+
+# ── a side that cannot be read completely ───────────────────────────────────
+setup "DELETES=on"
+mkdir "$H/A/d"; echo 1 > "$H/A/d/f"; echo k > "$H/A/keep"; echo g > "$H/A/gone"; pass
+cp "$H/.local/state/syncman/t/"*.list "$H/state"
+# an rsync whose scan of A misses the folder and says so, as with a disk that fails
+mkdir "$H/stub"; REAL="$(command -v rsync)"
+cat > "$H/stub/rsync" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" -n "* && "\$*" == *"$H/A/ "* ]]; then "$REAL" "\$@" | grep -v '^d/'; exit 23; fi
+exec "$REAL" "\$@"
+EOF
+chmod +x "$H/stub/rsync"; rm "$H/A/gone"
+PATH="$H/stub:$PATH" pass
+check "a scan that failed deletes nothing" test -f "$H/B/d/f" -a -f "$H/B/gone"
+check "a scan that failed is named in the log" grep -q "could not read everything" "$H/log"
+check "a scan that failed keeps the last state" cmp -s "$H/state" "$(echo "$H/.local/state/syncman/t/"*.list)"
+done_with
+
+# ── a file that became a folder ─────────────────────────────────────────────
+setup "DELETES=on"
+echo old > "$H/A/x"; echo k > "$H/A/keep"; pass
+rm "$H/A/x"; mkdir "$H/A/x"; echo new > "$H/A/x/f"; pass
+check "a file that became a folder: the folder arrives" test -f "$H/B/x/f"
+check "a file that became a folder: the old file is in the trash" trashed x
+done_with
+
 echo
 if (( fails )); then echo "$fails check(s) failed"; exit 1; fi
 echo "all checks passed"

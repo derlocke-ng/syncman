@@ -68,16 +68,28 @@ filters() {
     return 0
 }
 
-EMPTY="$(mktemp -d)"
-trap 'rmdir "$EMPTY" 2>/dev/null' EXIT
+EMPTY="$(mktemp -d)"; LISTS="$(mktemp -d)"
+trap 'rmdir "$EMPTY" 2>/dev/null; rm -rf -- "$LISTS"' EXIT
 
 # every file and folder below $1 that a pass would sync, one relative path per
 # line (folders end in /), sorted; a dry run against an empty folder lists
 # them with the same filters the real runs use. -8 keeps names like ü.txt as
 # they are; escaped, they never matched the real file and were not deleted.
+# Written to $2. Fails when rsync could not read all of it (a folder without
+# permission, a disk that went away): what is missing in such a list was not
+# deleted.
 list_side() {
-    rsync -a -n -8 --out-format='%n' "${FILTERS[@]}" "$1/" "$EMPTY/" |
-        grep -v '^\./$' | LC_ALL=C sort || true
+    rsync -a -n -8 --out-format='%n' "${FILTERS[@]}" "$1/" "$EMPTY/" > "$2.raw" || return 1
+    { grep -v '^\./$' "$2.raw" || true; } | LC_ALL=C sort > "$2"
+}
+
+# is this path of a list still there? One that became a folder (or a folder
+# that became a file) is not: the old one goes to the trash first, then the
+# new one is copied
+still_there() { # side, relative path as list_side writes it
+    local p="$1/${2%/}"
+    if [[ $2 == */ ]]; then [[ -d $p && ! -L $p ]]
+    else [[ -L $p || ( -e $p && ! -d $p ) ]]; fi
 }
 
 state_file() { # src dst -> the pair's state file (without suffix)
@@ -109,22 +121,28 @@ empty_trash() {
 # other (modified no later than that pass) was deleted: it goes to the trash on
 # the other side as well. One changed since is kept, and copied back. A side
 # with nothing on it while the state is not empty is an unmounted disk or an
-# unfinished download, not a deletion: nothing is deleted then.
+# unfinished download, not a deletion: nothing is deleted then. Nor is a path
+# that is only excluded now, in both folders or (a .syncman-ignore that was
+# not copied yet) in one: it is missing in the list, but still there.
 sync_deletes() { # src dst
-    local a="$1" b="$2" st stamp la lb rel x y
+    local a="$1" b="$2" st stamp rel x y gone la="$LISTS/a" lb="$LISTS/b"
     st="$(state_file "$a" "$b")"
     [[ -s $st.list && -f $st.stamp ]] || return 0
     stamp="$(cat "$st.stamp")"
-    la="$(list_side "$a")"; lb="$(list_side "$b")"
-    if [[ -z $la || -z $lb ]]; then
-        echo "warning: $([[ -z $la ]] && echo "$a" || echo "$b") is empty — not syncing deletions for this pair" >&2
+    if ! list_side "$a" "$la" || ! list_side "$b" "$lb"; then
+        echo "warning: could not read everything in $a and $b — not syncing deletions for this pair" >&2
+        return 0
+    fi
+    if [[ ! -s $la || ! -s $lb ]]; then
+        echo "warning: $([[ -s $la ]] && echo "$b" || echo "$a") is empty — not syncing deletions for this pair" >&2
         return 0
     fi
     for x in a b; do
-        if [[ $x == a ]]; then y="$b"; else y="$a"; fi
+        if [[ $x == a ]]; then gone="$a"; y="$b"; else gone="$b"; y="$a"; fi
         # files first, then folders deepest first, so a folder is empty by then
         while IFS= read -r rel; do
             [[ -n $rel ]] || continue
+            still_there "$gone" "$rel" && continue
             if [[ $rel == */ ]]; then
                 [[ -d $y/$rel ]] && rmdir -- "$y/$rel" 2>/dev/null &&
                     echo "deleted folder: $y/$rel"
@@ -135,17 +153,19 @@ sync_deletes() { # src dst
                     echo "kept $y/$rel: changed after it was deleted on the other side"
                 fi
             fi
-        done < <(LC_ALL=C comm -23 "$st.list" <(if [[ $x == a ]]; then echo "$la"; else echo "$lb"; fi) |
+        done < <(LC_ALL=C comm -23 "$st.list" "$LISTS/$x" |
+                 LC_ALL=C comm -12 - "$LISTS/$([[ $x == a ]] && echo b || echo a)" |
                  awk '{ print (/\/$/ ? "1" : "0") "\t" $0 }' | LC_ALL=C sort -t$'\t' -k1,1 -k2,2r | cut -f2-)
     done
 }
 
-save_state() { # src dst — what both sides have now
+save_state() { # src dst — what both sides have now; not all of it readable: the last state stays
     local st stamp
     st="$(state_file "$1" "$2")"
     stamp="$(date +%s)"
     mkdir -p "${st%/*}"
-    LC_ALL=C comm -12 <(list_side "$1") <(list_side "$2") > "$st.list.tmp" &&
+    list_side "$1" "$LISTS/a" && list_side "$2" "$LISTS/b" || return 0
+    LC_ALL=C comm -12 "$LISTS/a" "$LISTS/b" > "$st.list.tmp" &&
         mv -f "$st.list.tmp" "$st.list" && echo "$stamp" > "$st.stamp"
 }
 
