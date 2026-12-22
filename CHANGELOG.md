@@ -3,7 +3,7 @@
 Releases before 0.4.0 were the Nova Network edition; their history is in the
 release commit subjects.
 
-## 0.7.1 — unreleased
+## 0.7.1 — 2026-12-22
 
 - **Pictures** in Kiwi Apps, on the app's page.
 - The README names the latest release by its page; it still said 0.5.0.
