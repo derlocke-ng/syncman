@@ -1,7 +1,7 @@
 # kiwi.manifest — see https://github.com/derlocke-ng/kiwi-updater
 NAME=syncman
 DESCRIPTION=Bidirectional pair-wise folder sync (game saves and more) as systemd user services, with a GTK4 panel
-VERSION=0.7.0
+VERSION=0.7.1
 AUTHOR=derlocke-ng
 HOMEPAGE=https://github.com/derlocke-ng/syncman
 LICENSE=GPL-3.0-or-later
@@ -13,6 +13,7 @@ TAGS=sync rsync folders saves games backup nextcloud systemd
 # (svg/classic/kiwi-cloud.svg); install.sh installs the same file as the
 # desktop icon under the app id, and Preferences can recolour that copy
 ICON=data/syncman.svg
+SCREENSHOTS=docs/images/syncman-jobs.png docs/images/syncman-preferences.png
 ABOUT=README.md
 
 SCOPES=user

@@ -9,10 +9,12 @@ It is part of the Kiwi desktop: apps that kiwi-updater installs from git
 catalogs. It needs only `rsync` and systemd user services, runs entirely as
 your user, and has a GTK4 panel.
 
-- Latest release: **v0.5.0**, in the [Kiwi catalog](https://github.com/derlocke-ng/kiwi-catalog)
+- Latest release: see [Releases](https://github.com/derlocke-ng/syncman/releases); it is in the [Kiwi catalog](https://github.com/derlocke-ng/kiwi-catalog)
 - Runs on: Linux with systemd user services; the panel needs GTK4 and
   libadwaita 1.5 or newer. CI tests the sync logic on Ubuntu 24.04.
 - License: GPL-3.0-or-later
+
+![Syncman's window: three jobs, one opened to show its pairs of folders](docs/images/syncman-jobs.png)
 
 ## Install
 
