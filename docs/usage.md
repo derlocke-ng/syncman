@@ -40,8 +40,8 @@ effect without a restart.
 | `syncman log <job>` | follows the job's log in the journal |
 | `syncman version` | prints the version |
 
-`start`, `stop`, `restart` and `sync` also take `all`, and use `all` when you
-give no job.
+`start`, `stop`, `restart` and `sync` need a job's name, or `all` for every
+job. They end with an error when one of the jobs did not do it.
 
 ## The panel
 
@@ -55,8 +55,9 @@ laid out like the other Kiwi apps:
   the synced folders stay). The button on a pair edits that pair's
   `.syncman-ignore` file.
 - **Start Selected** and **Stop Selected**, above the jobs, act on the jobs
-  whose check box is ticked, or on all jobs when none is. A job whose name
-  ends in `-<this machine's host name>` is ticked when the panel opens.
+  that are ticked. With none ticked the buttons say **Start All** and **Stop
+  All**, and act on every job. A job whose name ends in
+  `-<this machine's host name>` is ticked when the panel opens.
 - **The menu (☰)** opens the jobs folder and the trash folder, and has Help
   and About.
 - **The gear** opens Preferences:

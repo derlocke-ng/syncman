@@ -7,7 +7,7 @@
 # Each running job is a systemd user service instance: syncjob@<name>.service
 set -euo pipefail
 
-SYNCMAN_VERSION="0.6.1"
+SYNCMAN_VERSION="0.7.0"
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/syncman"
 CONF="$CONF_DIR/syncman.conf"
@@ -38,8 +38,12 @@ jobs_all() {
 }
 
 targets() { # name|all -> job names
-    if [[ $1 == all ]]; then
+    [[ -n ${1:-} ]] || die "which job? A name, or: all (see 'syncman list')"
+    if [[ $1 == all && ! -f "$JOBS_DIR/all.job" ]]; then
         jobs_all
+    elif [[ $1 == all ]]; then
+        # possible until 0.6.x, and then "all" meant every job, never this one
+        die "there is a job called 'all', so 'all' is ambiguous. Rename $JOBS_DIR/all.job"
     else
         [[ -f "$JOBS_DIR/$1.job" ]] || die "unknown job: $1 (see 'syncman list')"
         echo "$1"
@@ -75,7 +79,8 @@ cmd_porcelain() { # for the panel: name<TAB>pairs<TAB>active<TAB>enabled
 cmd_add() {
     local name="${1:-}"
     [[ -n $name ]] || die "usage: syncman add <name>"
-    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "job names: letters, digits, . _ - only"
+    [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "job names: letters, digits, . _ - only, and not starting with . or -"
+    [[ $name != all ]] || die "'all' stands for every job, so no job can be called that"
     mkdir -p "$JOBS_DIR"
     local f="$JOBS_DIR/$name.job"
     [[ -f $f ]] && die "job already exists: $f"
@@ -132,22 +137,39 @@ ${c_bold}files:${c_off}
 EOF
 }
 
+# Each says what happened, not what was asked for.
+start_job() {
+    systemctl --user enable --now "$(unit "$1")" || { echo "error: could not start $1" >&2; return 1; }
+    info "started $1"
+}
+stop_job() {
+    systemctl --user disable --now "$(unit "$1")" || true
+    case "$(systemctl --user is-active "$(unit "$1")" 2>/dev/null || true)" in
+        active|activating|deactivating|reloading)
+            echo "error: $1 is still running" >&2; return 1 ;;
+    esac
+    info "stopped $1"
+}
+restart_job() {
+    systemctl --user try-restart "$(unit "$1")" || { echo "error: could not restart $1" >&2; return 1; }
+    info "restarted $1"
+}
+sync_job() { syncjob "$1" --once || { echo "error: $1 was not synced completely (see above)" >&2; return 1; }; }
+each() { # name|all function
+    local jobs j rc=0
+    jobs="$(targets "$1")" || exit 1
+    for j in $jobs; do "$2" "$j" || rc=1; done
+    return "$rc"
+}
+
 CMD="${1:-}"; shift || true
 case "$CMD" in
     list)      cmd_list ;;
     porcelain) cmd_porcelain ;;
-    start)     for j in $(targets "${1:-all}"); do
-                   systemctl --user enable --now "$(unit "$j")" 2>/dev/null
-                   info "started $j"
-               done ;;
-    stop)      for j in $(targets "${1:-all}"); do
-                   systemctl --user disable --now "$(unit "$j")" 2>/dev/null || true
-                   info "stopped $j"
-               done ;;
-    restart)   for j in $(targets "${1:-all}"); do
-                   systemctl --user try-restart "$(unit "$j")" 2>/dev/null || true
-               done; info "restarted" ;;
-    sync)      for j in $(targets "${1:-all}"); do syncjob "$j" --once; done ;;
+    start)     each "${1:-}" start_job ;;
+    stop)      each "${1:-}" stop_job ;;
+    restart)   each "${1:-}" restart_job ;;
+    sync)      each "${1:-}" sync_job ;;
     add)       cmd_add "${1:-}" ;;
     edit)      cmd_edit "${1:-}" ;;
     exclude)   cmd_exclude ;;

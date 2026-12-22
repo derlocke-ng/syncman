@@ -3,6 +3,37 @@
 Releases before 0.4.0 were the Nova Network edition; their history is in the
 release commit subjects.
 
+## 0.7.0 — unreleased
+
+**syncman could lose files.** Please update, above all if you use Sync
+Deletions.
+
+- **An exclusion is not a deletion.** A file that had synced and was then put
+  on an exclude list was moved to the trash on both sides. A folder that
+  could not be read completely counted as deleted files.
+- **Changed on both sides: the older version is kept in the trash.** It was
+  overwritten without a copy. This also covers files that differ before the
+  first pass of a new pair.
+- **A change is recognised by more than its date.** With Sync Deletions, a
+  file edited within the same second as the last pass, or imported with its
+  old date, went to the trash when the other side's copy was deleted. syncman
+  now records size and times of every file on both sides. The first pass after
+  this update builds that list and deletes nothing.
+- A second folder that is gone is not created again after the first pass, so a
+  disk that is not mounted is not replaced by a copy below its mount point.
+- One folder inside the other is refused; it copied itself deeper with every
+  pass.
+- Two passes over the same pair no longer run at once.
+- A pair that fails no longer stops the pairs after it, and `syncman sync`
+  ends with an error when something was not synced.
+- `syncman start`, `stop`, `restart` and `sync` need a job's name or `all`.
+  Without one they acted on every job. No job can be called `all` any more.
+  `stop` fails when the job goes on running, and the panel does not delete a
+  job it could not stop.
+- The panel's buttons say **Start All** when no job is ticked, and each job
+  shows when it was last synced.
+- Releases are checked against the key list of the main branch.
+
 ## 0.6.1 — 2026-11-19
 
 - **Start Selected** and **Stop Selected** are buttons above the jobs

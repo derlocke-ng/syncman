@@ -154,9 +154,44 @@ def get_jobs() -> list[dict]:
                 "pairs": parse_pairs(fpath),
                 "active": active == "active",
                 "enabled": enabled == "enabled",
+                "last": last_pass(name),
             }
         )
     return jobs
+
+
+def last_pass(name: str) -> int:
+    """When every pair of this job was last synced completely; 0: not yet."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+    try:
+        with open(os.path.join(state, "syncman", "last", name)) as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def ago(then: int, now: float) -> str:
+    """"synced 5 min ago", for a job's line."""
+    if not then:
+        return "not synced yet"
+    mins = int(max(0, now - then) // 60)
+    if mins < 2:
+        return "synced just now"
+    if mins < 120:
+        return f"synced {mins} min ago"
+    if mins < 48 * 60:
+        return f"synced {mins // 60} h ago"
+    return f"synced {mins // 1440} days ago"
+
+
+def pair_problem(src: str, dst: str) -> str | None:
+    """Why these two folders cannot be a pair (the worker skips such a pair)."""
+    a, b = os.path.realpath(src), os.path.realpath(dst)
+    if a == b:
+        return "Both are the same folder."
+    if os.path.commonpath((a, b)) in (a, b):
+        return "One folder is inside the other."
+    return None
 
 
 def shorten(path: str, maxlen: int = 60) -> str:
