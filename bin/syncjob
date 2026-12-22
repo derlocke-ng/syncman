@@ -7,7 +7,8 @@
 # Sync semantics: rsync -a --update in both directions — newer files win.
 # Nothing is deleted unless DELETES=on: then a file deleted on one side since
 # the last pass is moved to the trash on the other side too (see
-# sync_deletes). Files matched by ~/.config/syncman/exclude or by a
+# sync_deletes). A file changed on both sides since the last pass: the newer one
+# wins, and the older one is kept in the trash (see keep_older). Files matched by ~/.config/syncman/exclude or by a
 # .syncman-ignore file inside a pair's folders are left alone.
 # Runs in a simple interval loop (no inotify needed; an unchanged tree costs
 # rsync almost nothing).
@@ -95,6 +96,9 @@ still_there() { # side, relative path as list_side writes it
 state_file() { # src dst -> the pair's state file (without suffix)
     echo "$STATE_DIR/$JOB/$(printf '%s :: %s' "$1" "$2" | sha1sum | cut -c1-16)"
 }
+# When the pair was last synced to the end, whatever DELETES says; outside
+# $STATE_DIR/$JOB, which goes when deletions are switched off.
+stamp_file() { echo "$STATE_DIR/passes/$(printf '%s :: %s' "$1" "$2" | sha1sum | cut -c1-16)"; }
 
 trash() { # absolute path -> moved below today's trash folder
     local dest
@@ -102,6 +106,33 @@ trash() { # absolute path -> moved below today's trash folder
     [[ -e $dest || -L $dest ]] && dest="$dest.$(date +%H%M%S)"
     mkdir -p "$(dirname "$dest")" && mv -f -- "$1" "$dest" &&
         echo "deleted (moved to the trash): $1"
+}
+
+# "size mtime ctime<TAB>path" of the files in list $2 below $1, sorted by path.
+# ctime because every write changes it, also one that sets the old mtime back.
+facts() { # side list
+    ( cd "$1" && grep -v '/$' "$2" | tr '\n' '\0' |
+        xargs -0 -r stat --printf='%s %.Y %.Z\t%n\n' -- 2>/dev/null ) | LC_ALL=C sort -t$'\t' -k2
+}
+
+# Files the next copy from $1 to $2 would overwrite, although they were changed
+# in $2 since the last pass as well. The newer one wins, as ever; the older one
+# is copied to the trash first, where it can be found. Before the first pass of
+# a pair every different file counts: nobody knows which one is meant.
+keep_older() { # from to
+    local from="$1" to="$2" rel dest stamp=0 c
+    [[ -f $(stamp_file "${SRC[$I]}" "${DST[$I]}") ]] && stamp="$(cat "$(stamp_file "${SRC[$I]}" "${DST[$I]}")")"
+    while IFS= read -r rel; do
+        [[ -f $to/$rel && ! -L $to/$rel ]] || continue
+        c="$(stat -c %.Z -- "$to/$rel")" || continue
+        awk -v c="$c" -v s="$stamp" 'BEGIN { exit !(c > s) }' || continue
+        cmp -s -- "$from/$rel" "$to/$rel" && continue
+        dest="$TRASH_DIR/$JOB/$(date +%F)$to/$rel"
+        [[ -e $dest || -L $dest ]] && dest="$dest.$(date +%H%M%S)"
+        mkdir -p "$(dirname "$dest")" && cp -p -- "$to/$rel" "$dest" || return 1
+        echo "changed on both sides: $to/$rel gets the newer version, the older one is in the trash"
+    done < <(rsync -a -n -8 --update --out-format='%i %n' "${FILTERS[@]}" "$from/" "$to/" 2>/dev/null |
+             sed -n '/^>f+++++++++ /!s/^>f[^ ]* //p')
 }
 
 # day folders older than TRASH_DAYS go; 0 keeps the trash forever
@@ -116,19 +147,20 @@ empty_trash() {
     done
 }
 
-# Deletions, before the copies. The state file lists what both sides had after
-# the last pass. A path in it that is gone on one side and unchanged on the
-# other (modified no later than that pass) was deleted: it goes to the trash on
-# the other side as well. One changed since is kept, and copied back. A side
-# with nothing on it while the state is not empty is an unmounted disk or an
-# unfinished download, not a deletion: nothing is deleted then. Nor is a path
-# that is only excluded now, in both folders or (a .syncman-ignore that was
-# not copied yet) in one: it is missing in the list, but still there.
+# Deletions, before the copies. The base file describes what both sides had,
+# alike, after the last pass: size and times of each file on each side. A path
+# in it that is gone on one side and exactly as recorded on the other was
+# deleted: it goes to the trash on the other side as well. One that is not as
+# recorded was changed since, whatever its date says: it is kept, and copied
+# back. A side with nothing on it while the base is not empty is an unmounted
+# disk or an unfinished download, not a deletion: nothing is deleted then. Nor
+# is a path that is only excluded now, in both folders or (a .syncman-ignore
+# that was not copied yet) in one: it is missing in the list, but still there.
 sync_deletes() { # src dst
-    local a="$1" b="$2" st stamp rel x y gone la="$LISTS/a" lb="$LISTS/b"
+    local a="$1" b="$2" st rel x y gone la="$LISTS/a" lb="$LISTS/b" was now
     st="$(state_file "$a" "$b")"
-    [[ -s $st.list && -f $st.stamp ]] || return 0
-    stamp="$(cat "$st.stamp")"
+    rm -f "$st.list" "$st.stamp"          # up to 0.6.x: names and one time for all
+    [[ -s $st.paths ]] || return 0
     if ! list_side "$a" "$la" || ! list_side "$b" "$lb"; then
         echo "warning: could not read everything in $a and $b — not syncing deletions for this pair" >&2
         return 0
@@ -138,7 +170,7 @@ sync_deletes() { # src dst
         return 0
     fi
     for x in a b; do
-        if [[ $x == a ]]; then gone="$a"; y="$b"; else gone="$b"; y="$a"; fi
+        if [[ $x == a ]]; then gone="$a"; y="$b"; was="$st.b"; else gone="$b"; y="$a"; was="$st.a"; fi
         # files first, then folders deepest first, so a folder is empty by then
         while IFS= read -r rel; do
             [[ -n $rel ]] || continue
@@ -147,53 +179,101 @@ sync_deletes() { # src dst
                 [[ -d $y/$rel ]] && rmdir -- "$y/$rel" 2>/dev/null &&
                     echo "deleted folder: $y/$rel"
             elif [[ -e $y/$rel || -L $y/$rel ]]; then
-                if (( $(stat -c %Y -- "$y/$rel") <= stamp )); then
+                now="$(stat -c '%s %.Y %.Z' -- "$y/$rel")"
+                if [[ -n $now ]] && P="$rel" N="$now" awk -F'\t' '
+                        $2 == ENVIRON["P"] { f = ($1 == ENVIRON["N"]); exit } END { exit !f }' "$was"; then
                     trash "$y/$rel"
                 else
                     echo "kept $y/$rel: changed after it was deleted on the other side"
                 fi
             fi
-        done < <(LC_ALL=C comm -23 "$st.list" "$LISTS/$x" |
+        done < <(LC_ALL=C comm -23 "$st.paths" "$LISTS/$x" |
                  LC_ALL=C comm -12 - "$LISTS/$([[ $x == a ]] && echo b || echo a)" |
                  awk '{ print (/\/$/ ? "1" : "0") "\t" $0 }' | LC_ALL=C sort -t$'\t' -k1,1 -k2,2r | cut -f2-)
     done
 }
 
-save_state() { # src dst — what both sides have now; not all of it readable: the last state stays
-    local st stamp
-    st="$(state_file "$1" "$2")"
-    stamp="$(date +%s)"
+save_state() { # src dst — what both sides have now, alike; not all of it readable: the last state stays
+    local st; st="$(state_file "$1" "$2")"
     mkdir -p "${st%/*}"
     list_side "$1" "$LISTS/a" && list_side "$2" "$LISTS/b" || return 0
-    LC_ALL=C comm -12 "$LISTS/a" "$LISTS/b" > "$st.list.tmp" &&
-        mv -f "$st.list.tmp" "$st.list" && echo "$stamp" > "$st.stamp"
+    LC_ALL=C comm -12 "$LISTS/a" "$LISTS/b" > "$LISTS/both"
+    facts "$1" "$LISTS/both" > "$LISTS/fa"; facts "$2" "$LISTS/both" > "$LISTS/fb"
+    # A file that is not the same on both sides (written while the pass ran) is
+    # no common base for anything. Same size and time; a file system without
+    # fractions of a second (FAT) may be two seconds off.
+    awk -F'\t' '
+        { split($1, v, " ") }
+        FNR == NR { size[$2] = v[1]; mt[$2] = v[2]; next }
+        ($2 in size) && size[$2] == v[1] {
+            whole = (v[2] ~ /\.0+$/ || mt[$2] ~ /\.0+$/); d = v[2] - mt[$2]; if (d < 0) d = -d
+            if (v[2] == mt[$2] || (whole && d <= 2)) print $2
+        }' "$LISTS/fa" "$LISTS/fb" > "$LISTS/same"
+    { cat "$LISTS/same"; grep '/$' "$LISTS/both" || true; } | LC_ALL=C sort > "$st.paths.tmp"
+    # .paths last: without it the other two are not used
+    rm -f "$st.paths"
+    mv -f "$LISTS/fa" "$st.a" && mv -f "$LISTS/fb" "$st.b" && mv -f "$st.paths.tmp" "$st.paths"
+}
+
+# May these two folders be a pair at all? One inside the other copies itself
+# into itself, deeper with every pass.
+pair_ok() { # src dst
+    local a b; a="$(realpath -m -- "$1")"; b="$(realpath -m -- "$2")"
+    [[ $1 == /* && $2 == /* ]] || { echo "warning: skipping a pair without full paths: $1 :: $2" >&2; return 1; }
+    [[ $a != "$b" && $a/ != "${b%/}"/* && $b/ != "${a%/}"/* ]] ||
+        { echo "warning: skipping a pair with one folder inside the other: $1 :: $2" >&2; return 1; }
+}
+
+sync_pair() { # src dst: one pass over one pair; fails when it was not complete
+    local src="$1" dst="$2" rc=0 stamp; stamp="$(stamp_file "$src" "$dst")"
+    pair_ok "$src" "$dst" || return 1
+    if [[ ! -d $src ]]; then
+        echo "warning: source missing, skipping pair: $src" >&2
+        return 1
+    fi
+    # Created for the first pass only. Later a missing folder is a disk that is
+    # not mounted, and the copy would fill the disk below its mount point.
+    if [[ ! -d $dst && -f $stamp ]]; then
+        echo "warning: $dst is gone (a disk that is not mounted?), skipping the pair. To start again with an empty folder, create it." >&2
+        return 1
+    fi
+    mkdir -p "$dst" "$STATE_DIR/passes" || return 1
+    [[ $DELETES == on ]] && sync_deletes "$src" "$dst"
+    # bidirectional, newer wins
+    keep_older "$src" "$dst" || { echo "warning: cannot write to the trash, so nothing is overwritten: skipping $src" >&2; return 1; }
+    rsync -a --update "${FILTERS[@]}" "$src/" "$dst/" || rc=1
+    keep_older "$dst" "$src" || return 1
+    rsync -a --update "${FILTERS[@]}" "$dst/" "$src/" || rc=1
+    (( rc == 0 )) || { echo "warning: not everything was copied between $src and $dst (see above)" >&2; return 1; }
+    [[ $DELETES == on ]] && save_state "$src" "$dst"
+    date +%s.%N > "$stamp.tmp" && mv -f "$stamp.tmp" "$stamp"
 }
 
 sync_all() {
-    local i deletes
+    local failed=0 lock
     filters
-    deletes="$(conf_get DELETES off)"
+    DELETES="$(conf_get DELETES off)"
     # without DELETES=on no state is kept, so switching it on later never acts
     # on an old list
-    [[ $deletes == on ]] || rm -rf "${STATE_DIR:?}/$JOB"
+    [[ $DELETES == on ]] || rm -rf "${STATE_DIR:?}/$JOB"
     empty_trash
-    for i in "${!SRC[@]}"; do
-        if [[ ! -d "${SRC[$i]}" ]]; then
-            echo "warning: source missing, skipping pair: ${SRC[$i]}" >&2
-            continue
-        fi
-        mkdir -p "${DST[$i]}"
-        [[ $deletes == on ]] && sync_deletes "${SRC[$i]}" "${DST[$i]}"
-        # bidirectional, newer wins
-        rsync -a --update "${FILTERS[@]}" "${SRC[$i]}/" "${DST[$i]}/"
-        rsync -a --update "${FILTERS[@]}" "${DST[$i]}/" "${SRC[$i]}/"
-        [[ $deletes == on ]] && save_state "${SRC[$i]}" "${DST[$i]}"
+    mkdir -p "$STATE_DIR/locks"
+    for I in "${!SRC[@]}"; do
+        # one pass over a pair at a time: Sync Now beside the running service,
+        # or the same pair in two jobs
+        lock="$STATE_DIR/locks/$(printf '%s\n' "${SRC[$I]}" "${DST[$I]}" | LC_ALL=C sort | sha1sum | cut -c1-16)"
+        ( flock -w 600 9 || { echo "warning: another pass over ${SRC[$I]} is still running" >&2; exit 1; }
+          sync_pair "${SRC[$I]}" "${DST[$I]}" 9>&- ) 9>"$lock" || failed=1
     done
-    return 0
+    # for the panel: when the whole job was last in order
+    (( failed )) || { mkdir -p "$STATE_DIR/last"; date +%s > "$STATE_DIR/last/$JOB"; }
+    return "$failed"
 }
 
-sync_all
-(( ONCE )) && exit 0
+# A pair that fails does not stop the others, nor the service: the next pass
+# tries again. A single pass says so with its exit code.
+rc=0; sync_all || rc=1
+(( ONCE )) && exit "$rc"
 
 # hybrid trigger: with inotifywait (optional, e.g. via brew) changes sync
 # instantly and the interval is just a safety ceiling; without it we poll.
@@ -227,5 +307,5 @@ while true; do
         echo "job file changed: now ${#SRC[@]} pair(s)"
         NPAIRS=${#SRC[@]}
     fi
-    sync_all
+    sync_all || true
 done

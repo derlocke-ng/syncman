@@ -21,8 +21,17 @@ starts it again after 10 seconds.
 ## What wins
 
 When a file differs on the two sides, the side with the newer modification
-time wins and overwrites the other. There is no conflict copy. If you change
-the same file on two machines before they synced, the older change is lost.
+time wins and overwrites the other.
+
+If the file was changed on **both** sides since the last pass, the newer one
+still wins, and syncman puts a copy of the older one in the trash first (see
+below) and says so in the job's log. The same happens before the first pass of
+a new pair, for files that exist on both sides with different contents. If the
+trash cannot be written, that pair is not synced.
+
+This is no backup. A file you damage or overwrite on one side is overwritten
+on the other side with the next pass, without a copy, because only one side
+changed.
 
 ## Deletions
 
@@ -31,14 +40,16 @@ delete on one side is copied back from the other side on the next pass. A
 renamed file is a new file to rsync, so its old name comes back as well.
 
 With `DELETES=on` (**Sync Deletions** in the panel), syncman remembers after
-every pass which files and folders both sides of a pair have. It keeps that
-list in `~/.local/state/syncman/`. On the next pass, before copying:
+every pass which files and folders both sides of a pair have, alike, and the
+size and times of each file. It keeps that list in `~/.local/state/syncman/`.
+On the next pass, before copying:
 
-- A file on the list that is gone on one side, and was not changed on the
-  other side since the last pass, was deleted. syncman moves the other side's
-  copy to the trash.
-- If the other side's copy was changed since the last pass, the change wins.
-  syncman keeps it and copies it back.
+- A file on the list that is gone on one side, and is exactly as recorded on
+  the other side, was deleted. syncman moves the other side's copy to the
+  trash.
+- If the other side's copy is not as recorded, it was changed, whatever its
+  date says (a program may set an old date). The change wins: syncman keeps
+  the file and copies it back.
 - A folder on the list that is gone on one side is removed on the other side
   if it is empty by then.
 - If one side of a pair has no files at all while the list is not empty,
@@ -56,6 +67,21 @@ full path the file had. syncman empties the folders of days older than
 `TRASH_DAYS` (30 by default) at the start of each pass. To get a file back,
 copy it from there to where it was. Uninstalling syncman, even with
 `--purge`, keeps the trash, because it holds your files.
+
+## Pairs syncman skips
+
+A pair is skipped, with a warning in the log, and the other pairs go on:
+
+- when the first folder is missing;
+- when the second folder is missing although the pair has synced before. That
+  is usually a disk that is not mounted. To start again with an empty folder,
+  create it;
+- when one folder is inside the other, or both are the same.
+
+Two passes over the same pair never run at once: **Sync Now** waits for a pass
+of the running service.
+
+The panel shows under each job when all its pairs were last synced completely.
 
 ## Known gaps
 

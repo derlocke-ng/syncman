@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
@@ -58,8 +59,9 @@ class Window(Adw.ApplicationWindow):
         )
 
         self._jobs_grp = Adw.PreferencesGroup(title="Sync Jobs")
-        # act on the ticked jobs, or on all of them when none is ticked
+        # act on the ticked jobs, and say so: with none ticked they act on all
         bulk = Gtk.Box(spacing=8)
+        self._bulk_buttons = {}
         for label, verb, css in (
             ("Start Selected", "start", "suggested-action"),
             ("Stop Selected", "stop", "destructive-action"),
@@ -68,6 +70,7 @@ class Window(Adw.ApplicationWindow):
             button.add_css_class(css)
             button.connect("clicked", lambda _b, v=verb: self._bulk(v))
             bulk.append(button)
+            self._bulk_buttons[verb] = button
         self._jobs_grp.set_header_suffix(bulk)
         page = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=24,
@@ -135,12 +138,23 @@ class Window(Adw.ApplicationWindow):
             f"{n} sync job{'s' if n != 1 else ''} · {active} running" if n else ""
         )
         self.stack.set_visible_child_name("jobs" if jobs else "empty")
+        self._bulk_labels()
+
+    def _ticked(self) -> list[str]:
+        """The ticked jobs that exist (one may be gone since it was ticked)."""
+        return [n for n in self._job_rows if self._selected.get(n)]
+
+    def _bulk_labels(self) -> None:
+        n = len(self._ticked())
+        for verb, button in self._bulk_buttons.items():
+            button.set_label(f"{verb.capitalize()} {'Selected' if n else 'All'}")
 
     def _subtitle(self, j: dict) -> str:
         status_str, _, _ = conf.status_attrs(j)
         n = len(j["pairs"])
         local = "  ·  this device" if j["name"].endswith(f"-{conf.HOSTNAME}") else ""
-        return f"{status_str}  ·  {n} pair{'s' if n != 1 else ''}{local}"
+        synced = conf.ago(j.get("last", 0), time.time())
+        return f"{status_str}  ·  {synced}  ·  {n} pair{'s' if n != 1 else ''}{local}"
 
     def _make_job_row(self, j: dict) -> dict:
         status_str, icon_name, css = conf.status_attrs(j)
@@ -153,9 +167,7 @@ class Window(Adw.ApplicationWindow):
         if j["name"] not in self._selected:
             self._selected[j["name"]] = j["name"].endswith(f"-{conf.HOSTNAME}")
         check.set_active(self._selected[j["name"]])
-        check.connect(
-            "toggled", lambda c, n=j["name"]: self._selected.__setitem__(n, c.get_active())
-        )
+        check.connect("toggled", lambda c, n=j["name"]: self._tick(n, c.get_active()))
         expander.add_prefix(check)
 
         badge = Gtk.Label(label=status_str, valign=Gtk.Align.CENTER)
@@ -173,6 +185,10 @@ class Window(Adw.ApplicationWindow):
             "expander": expander, "check": check, "badge": badge, "btn_stack": btn_stack,
             "pairs": list(j["pairs"]), "pair_rows": pair_rows, "action_row": action_row,
         }
+
+    def _tick(self, name: str, on: bool) -> None:
+        self._selected[name] = on
+        self._bulk_labels()
 
     def _build_pair_rows(self, pairs: list) -> list:
         if not pairs:
@@ -293,8 +309,11 @@ class Window(Adw.ApplicationWindow):
         if not name:
             self.toast("A job needs a name.")
             return
-        if not re.match(r"^[A-Za-z0-9._-]+$", name):
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name):
             self.toast("Only letters, digits, dots, hyphens and underscores in a job's name.")
+            return
+        if name == "all":
+            self.toast("“all” stands for every job. Choose another name.")
             return
         fpath = os.path.join(conf.jobs_dir(), f"{name}.job")
         if os.path.exists(fpath):
@@ -329,7 +348,7 @@ class Window(Adw.ApplicationWindow):
     def _bulk(self, verb: str) -> None:
         if self._busy:
             return
-        names = [n for n, v in self._selected.items() if v] or list(self._job_rows)
+        names = self._ticked() or list(self._job_rows)
         if not names:
             return
         self._busy = True
@@ -349,6 +368,10 @@ class Window(Adw.ApplicationWindow):
             try:
                 dst = dlg.select_folder_finish(result).get_path()
             except GLib.Error:
+                return
+            problem = conf.pair_problem(src, dst)
+            if problem:
+                self.toast(f"Not added: {problem}")
                 return
             try:
                 conf.add_pair(fpath, src, dst)
@@ -390,13 +413,22 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def _on_delete_response(self, _dlg, response: str, name: str, fpath: str) -> None:
-        if response != "delete":
+        if response != "delete" or self._busy:
             return
-        conf.run([self.cli, "stop", name], timeout=30)
-        try:
-            os.remove(fpath)
-        except FileNotFoundError:
-            pass
-        self._selected.pop(name, None)
-        self.toast(f"Job '{name}' deleted.")
-        self.refresh()
+        self._busy = True
+
+        def work() -> str:
+            # a service that goes on without its job file is one nobody sees
+            rc, out, err = conf.run([self.cli, "stop", name], timeout=60)
+            if rc != 0:
+                return f"Not deleted, '{name}' could not be stopped: {err or out}"
+            try:
+                os.remove(fpath)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                return f"Not deleted: {exc}"
+            self._selected.pop(name, None)
+            return f"Job '{name}' deleted."
+
+        worker.run(work, self._action_done)
